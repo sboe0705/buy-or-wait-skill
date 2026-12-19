@@ -36,7 +36,13 @@ The script needs a Yahoo Finance symbol. Examples: `AAPL`, `NVDA`, `SAP.DE`, `RH
 - Pick the main listing: for German stocks and European UCITS ETFs the Xetra listing
   (`.DE`), for US stocks the US symbol without suffix. For crypto use `-EUR`, unless the person
   talks in dollars (then `-USD`). Avoid OTC listings (e.g. `RNMBY`).
-- If the person gives an ISIN or WKN, try searching with it; if that fails, ask for the name.
+- If the person gives an ISIN, resolve it deterministically:
+  `python3 <skill-dir>/scripts/analyze.py --resolve <ISIN>`
+  The script returns the preferred listing as JSON (`symbol`, `exchange`, `candidates`).
+  For European ISINs the EUR listing on Xetra (`.DE`) has priority. Always use the `symbol`
+  from the response for the analysis and mention the ticker in your answer.
+  If resolution fails (no candidates), ask for the name.
+- If the person gives a WKN, try searching with it; if that fails, ask for the name.
 - If it is unclear which security is meant (e.g. "the Vanguard ETF"), ask briefly instead of
   guessing – a recommendation for the wrong security is worse than a follow-up question.
 

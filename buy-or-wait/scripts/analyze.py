@@ -8,6 +8,7 @@ Usage:
     python3 analyze.py AAPL
     python3 analyze.py BTC-EUR
     python3 analyze.py --search "iShares MSCI World"
+    python3 analyze.py --resolve IE00B4L5Y983
 
 Python standard library only.
 """
@@ -16,6 +17,7 @@ import argparse
 import http.cookiejar
 import json
 import math
+import re
 import statistics
 import sys
 import urllib.parse
@@ -24,6 +26,14 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 UA = {"User-Agent": "Mozilla/5.0 (buy-or-wait-skill)"}
+
+ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+
+# Exchange priority for ISIN resolution: Xetra first, then other European venues, then London, then US.
+EXCHANGE_PRIORITY = [".DE", ".F", ".AS", ".MI", ".PA", ".L"]
+
+# US ISINs (start with "US") should prefer the US listing (no suffix) over European listings.
+US_ISIN_PREFIX = "US"
 
 
 def fetch_json(url):
@@ -64,7 +74,25 @@ def fetch_earnings(symbol):
         return None
 
 
-def search(query, limit=8):
+def _exchange_rank(symbol, is_us_isin=False):
+    """Rank a symbol by exchange suffix for ISIN resolution (lower = preferred).
+    For US ISINs, the US listing (no suffix) is preferred."""
+    if is_us_isin:
+        # US listing (no suffix) first, then European venues
+        if not any(symbol.endswith(s) for s in EXCHANGE_PRIORITY):
+            return -1  # US stock, highest priority
+        for i, suffix in enumerate(EXCHANGE_PRIORITY):
+            if symbol.endswith(suffix):
+                return i + 1
+        return len(EXCHANGE_PRIORITY) + 1
+    for i, suffix in enumerate(EXCHANGE_PRIORITY):
+        if symbol.endswith(suffix):
+            return i
+    # US stocks (no suffix) come last for non-US ISINs
+    return len(EXCHANGE_PRIORITY)
+
+
+def _raw_search(query, limit=8):
     q = urllib.parse.quote(query)
     url = (f"https://query1.finance.yahoo.com/v1/finance/search?q={q}"
            f"&quotesCount={limit}&newsCount=0")
@@ -79,6 +107,80 @@ def search(query, limit=8):
         for x in data.get("quotes", [])
         if x.get("symbol")
     ]
+
+
+def search(query, limit=8):
+    """Search for a symbol. If the query is an ISIN, sort by exchange priority
+    and, if no preferred listing exists, retry with the first hit's name
+    to find a better listing of the same fund/stock.
+    For European ISINs: .DE/Xetra first. For US ISINs: US listing first."""
+    results = _raw_search(query, limit=limit)
+    if not ISIN_RE.match(query):
+        return results
+
+    is_us_isin = query.startswith(US_ISIN_PREFIX)
+
+    # ISIN query: sort by exchange priority
+    results.sort(key=lambda r: _exchange_rank(r["symbol"], is_us_isin))
+
+    if is_us_isin:
+        # For US ISINs, check if we have a US listing (no suffix)
+        has_us = any(not any(r["symbol"].endswith(s) for s in EXCHANGE_PRIORITY) for r in results)
+        if not has_us and results:
+            # No US listing found. Retry with the name of the first hit.
+            first = results[0]
+            if first["name"]:
+                retry = _raw_search(first["name"], limit=limit)
+                retry.sort(key=lambda r: _exchange_rank(r["symbol"], is_us_isin))
+                us_hits = [r for r in retry if not any(r["symbol"].endswith(s) for s in EXCHANGE_PRIORITY)]
+                first_name_lower = (first["name"] or "").lower()
+                for r in us_hits:
+                    rn = (r["name"] or "").lower()
+                    if first_name_lower in rn or rn in first_name_lower:
+                        if not any(x["symbol"] == r["symbol"] for x in results):
+                            results.append(r)
+                results.sort(key=lambda r: _exchange_rank(r["symbol"], is_us_isin))
+    else:
+        # For non-US ISINs, check if we have a .DE listing
+        has_de = any(r["symbol"].endswith(".DE") for r in results)
+        if not has_de and results:
+            # No Xetra listing found directly. Retry with the name of the first hit
+            # to find a .DE listing of the same security.
+            first = results[0]
+            if first["name"]:
+                retry = _raw_search(first["name"], limit=limit)
+                retry.sort(key=lambda r: _exchange_rank(r["symbol"], is_us_isin))
+                de_hits = [r for r in retry if r["symbol"].endswith(".DE")]
+                # Only add .DE hits whose name matches the first hit (same security)
+                first_name_lower = (first["name"] or "").lower()
+                for r in de_hits:
+                    rn = (r["name"] or "").lower()
+                    # Check for substantial name overlap
+                    if first_name_lower in rn or rn in first_name_lower:
+                        if not any(x["symbol"] == r["symbol"] for x in results):
+                            results.append(r)
+                results.sort(key=lambda r: _exchange_rank(r["symbol"], is_us_isin))
+
+    return results
+
+
+def resolve_isin(isin):
+    """Resolve an ISIN to its preferred listing. Returns a dict with the chosen
+    symbol and all candidates, or an error dict if nothing found.
+    For European ISINs: Xetra (.DE) preferred. For US ISINs: US listing preferred."""
+    if not ISIN_RE.match(isin):
+        return {"error": f"Invalid ISIN format: {isin}"}
+    candidates = search(isin)
+    if not candidates:
+        return {"error": f"No results for ISIN {isin}"}
+    best = candidates[0]
+    return {
+        "isin": isin,
+        "symbol": best["symbol"],
+        "exchange": best["exchange"],
+        "currency": None,
+        "candidates": candidates,
+    }
 
 
 def exchange_tz(meta):
@@ -387,15 +489,18 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("symbol", nargs="?", help="Yahoo Finance symbol, e.g. AAPL, SAP.DE, EUNL.DE, BTC-EUR")
     p.add_argument("--search", help="Search for a symbol by name")
+    p.add_argument("--resolve", help="Resolve an ISIN to its preferred listing (Xetra .DE first)")
     p.add_argument("--as-of", help="Historical analysis as of date YYYY-MM-DD (for testing the logic)")
     a = p.parse_args()
     try:
-        if a.search:
+        if a.resolve:
+            out = resolve_isin(a.resolve)
+        elif a.search:
             out = search(a.search)
         elif a.symbol:
             out = analyze(a.symbol, a.as_of)
         else:
-            p.error("Specify a symbol or --search")
+            p.error("Specify a symbol, --search or --resolve")
     except urllib.error.HTTPError as e:
         out = {"error": f"HTTP {e.code} from Yahoo Finance", "detail": str(e)}
     except urllib.error.URLError as e:

@@ -1,4 +1,4 @@
-"""Unit tests for buy-or-wait/scripts/analyze.py (live candle handling).
+"""Unit tests for buy-or-wait/scripts/analyze.py (live candle handling + ISIN resolution).
 
 Run with: python3 -m pytest tests -q
 """
@@ -149,3 +149,195 @@ def test_as_of_is_unchanged(monkeypatch):
     assert out["price"] == 124.04
     assert out["last_30_closes"][-1] == 124.04
     assert out["performance_pct"]["1_day"] == round((124.04 / 100.0 - 1) * 100, 1)
+
+
+# ---------- ISIN resolution tests ----------
+
+def make_search_payload(quotes):
+    """Build a Yahoo search API response from a list of quote dicts."""
+    return {"quotes": quotes}
+
+
+def quote(symbol, name, exch_disp=None, exch=None, quote_type="ETF"):
+    return {
+        "symbol": symbol,
+        "longname": name,
+        "shortname": name,
+        "exchDisp": exch_disp,
+        "exchange": exch,
+        "quoteType": quote_type,
+    }
+
+
+def test_isin_regex():
+    assert analyze.ISIN_RE.match("IE00B4L5Y983")
+    assert analyze.ISIN_RE.match("IE00BKM4GZ66")
+    assert analyze.ISIN_RE.match("US0378331005")
+    assert not analyze.ISIN_RE.match("Rheinmetall")
+    assert not analyze.ISIN_RE.match("AAPL")
+    assert not analyze.ISIN_RE.match("EUNL.DE")
+    assert not analyze.ISIN_RE.match("ie00b4l5y983")  # lowercase
+
+
+def test_exchange_rank():
+    # Non-US ISIN: .DE first, US last
+    assert analyze._exchange_rank("EUNL.DE") == 0
+    assert analyze._exchange_rank("SAN.F") == 1
+    assert analyze._exchange_rank("ASML.AS") == 2
+    assert analyze._exchange_rank("ENI.MI") == 3
+    assert analyze._exchange_rank("MC.PA") == 4
+    assert analyze._exchange_rank("IWDA.L") == 5
+    assert analyze._exchange_rank("AAPL") == 6  # US, no suffix
+    assert analyze._exchange_rank("BTC-EUR") == 6
+
+    # US ISIN: US listing (no suffix) first
+    assert analyze._exchange_rank("AAPL", is_us_isin=True) == -1
+    assert analyze._exchange_rank("EUNL.DE", is_us_isin=True) == 1
+    assert analyze._exchange_rank("IWDA.L", is_us_isin=True) == 6
+
+
+def test_search_isin_sorts_de_first(monkeypatch):
+    """ISIN query with .DE and .L hits: .DE comes first."""
+    payload = make_search_payload([
+        quote("IWDA.L", "iShares Core MSCI World UCITS ETF", exch_disp="LSE"),
+        quote("EUNL.DE", "iShares Core MSCI World UCITS ETF", exch_disp="Xetra"),
+    ])
+    monkeypatch.setattr(analyze, "fetch_json", lambda url: payload)
+    results = analyze.search("IE00B4L5Y983")
+    assert results[0]["symbol"] == "EUNL.DE"
+    assert results[1]["symbol"] == "IWDA.L"
+
+
+def test_search_isin_retries_with_name_when_no_de(monkeypatch):
+    """ISIN query with only .L hit: retry with name finds .DE listing."""
+    calls = []
+
+    def fake_fetch(url):
+        calls.append(url)
+        if "IE00BKM4GZ66" in url:
+            # First search: only London listing
+            return make_search_payload([
+                quote("EIMI.L", "iShares Core MSCI EM IMI UCITS ETF", exch_disp="LSE"),
+            ])
+        # Retry with name: finds Xetra listing
+        return make_search_payload([
+            quote("EIMI.L", "iShares Core MSCI EM IMI UCITS ETF", exch_disp="LSE"),
+            quote("IS3N.DE", "iShares Core MSCI EM IMI UCITS ETF", exch_disp="Xetra"),
+        ])
+
+    monkeypatch.setattr(analyze, "fetch_json", fake_fetch)
+    results = analyze.search("IE00BKM4GZ66")
+    assert len(calls) == 2  # original + retry
+    symbols = [r["symbol"] for r in results]
+    assert "IS3N.DE" in symbols
+    # .DE should be first after re-sort
+    assert results[0]["symbol"] == "IS3N.DE"
+
+
+def test_search_isin_retry_only_adds_matching_names(monkeypatch):
+    """Retry with name should only add .DE hits with matching fund name."""
+    def fake_fetch(url):
+        if "IE00B4L5Y983" in url:
+            return make_search_payload([
+                quote("IWDA.L", "iShares Core MSCI World UCITS ETF", exch_disp="LSE"),
+            ])
+        # Retry returns .DE hits, one matching, one different fund
+        return make_search_payload([
+            quote("EUNL.DE", "iShares Core MSCI World UCITS ETF", exch_disp="Xetra"),
+            quote("SPXV.DE", "SPDR S&P 500 UCITS ETF", exch_disp="Xetra"),
+        ])
+
+    monkeypatch.setattr(analyze, "fetch_json", fake_fetch)
+    results = analyze.search("IE00B4L5Y983")
+    symbols = [r["symbol"] for r in results]
+    assert "EUNL.DE" in symbols
+    assert "SPXV.DE" not in symbols  # different fund name, should be excluded
+
+
+def test_search_non_isin_unchanged(monkeypatch):
+    """Non-ISIN queries should not be re-sorted or retried."""
+    payload = make_search_payload([
+        quote("RHM.DE", "Rheinmetall AG", exch_disp="Xetra", quote_type="EQUITY"),
+        quote("RNMBY", "Rheinmetall AG (OTC)", exch_disp="OTC", quote_type="EQUITY"),
+    ])
+    monkeypatch.setattr(analyze, "fetch_json", lambda url: payload)
+    results = analyze.search("Rheinmetall")
+    # Order unchanged (no sorting for non-ISIN)
+    assert results[0]["symbol"] == "RHM.DE"
+    assert results[1]["symbol"] == "RNMBY"
+
+
+def test_resolve_isin_returns_best_candidate(monkeypatch):
+    payload = make_search_payload([
+        quote("IWDA.L", "iShares Core MSCI World UCITS ETF", exch_disp="LSE"),
+        quote("EUNL.DE", "iShares Core MSCI World UCITS ETF", exch_disp="Xetra"),
+    ])
+    monkeypatch.setattr(analyze, "fetch_json", lambda url: payload)
+    result = analyze.resolve_isin("IE00B4L5Y983")
+    assert result["isin"] == "IE00B4L5Y983"
+    assert result["symbol"] == "EUNL.DE"
+    assert result["exchange"] == "Xetra"
+    assert len(result["candidates"]) == 2
+
+
+def test_resolve_isin_invalid_format():
+    result = analyze.resolve_isin("not-an-isin")
+    assert "error" in result
+    assert "Invalid ISIN" in result["error"]
+
+
+def test_resolve_isin_no_results(monkeypatch):
+    monkeypatch.setattr(analyze, "fetch_json", lambda url: make_search_payload([]))
+    result = analyze.resolve_isin("IE00B4L5Y983")
+    assert "error" in result
+    assert "No results" in result["error"]
+
+
+def test_search_us_isin_prefers_us_listing(monkeypatch):
+    """US ISIN query: US listing (AAPL) should come before .DE listing."""
+    payload = make_search_payload([
+        quote("APC.DE", "Apple Inc.", exch_disp="Xetra", quote_type="EQUITY"),
+        quote("AAPL", "Apple Inc.", exch_disp="NASDAQ", quote_type="EQUITY"),
+    ])
+    monkeypatch.setattr(analyze, "fetch_json", lambda url: payload)
+    results = analyze.search("US0378331005")
+    assert results[0]["symbol"] == "AAPL"
+    assert results[1]["symbol"] == "APC.DE"
+
+
+def test_search_us_isin_retries_for_us_listing(monkeypatch):
+    """US ISIN with only .DE hit: retry with name finds US listing."""
+    calls = []
+
+    def fake_fetch(url):
+        calls.append(url)
+        if "US0378331005" in url:
+            # First search: only Xetra listing
+            return make_search_payload([
+                quote("APC.DE", "Apple Inc.", exch_disp="Xetra", quote_type="EQUITY"),
+            ])
+        # Retry with name: finds US listing
+        return make_search_payload([
+            quote("APC.DE", "Apple Inc.", exch_disp="Xetra", quote_type="EQUITY"),
+            quote("AAPL", "Apple Inc.", exch_disp="NASDAQ", quote_type="EQUITY"),
+        ])
+
+    monkeypatch.setattr(analyze, "fetch_json", fake_fetch)
+    results = analyze.search("US0378331005")
+    assert len(calls) == 2  # original + retry
+    symbols = [r["symbol"] for r in results]
+    assert "AAPL" in symbols
+    # US listing should be first
+    assert results[0]["symbol"] == "AAPL"
+
+
+def test_resolve_us_isin_returns_us_symbol(monkeypatch):
+    payload = make_search_payload([
+        quote("APC.DE", "Apple Inc.", exch_disp="Xetra", quote_type="EQUITY"),
+        quote("AAPL", "Apple Inc.", exch_disp="NASDAQ", quote_type="EQUITY"),
+    ])
+    monkeypatch.setattr(analyze, "fetch_json", lambda url: payload)
+    result = analyze.resolve_isin("US0378331005")
+    assert result["isin"] == "US0378331005"
+    assert result["symbol"] == "AAPL"
+    assert result["exchange"] == "NASDAQ"
