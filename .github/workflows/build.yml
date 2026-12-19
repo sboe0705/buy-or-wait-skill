@@ -40,6 +40,11 @@ jobs:
       - name: Check analyze.py
         run: python3 buy-or-wait/scripts/analyze.py --help >/dev/null
 
+      - name: Unit tests
+        run: |
+          pip install pytest
+          python3 -m pytest tests -q
+
       - name: Test install.sh
         run: |
           set -euo pipefail
