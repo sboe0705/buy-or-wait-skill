@@ -21,6 +21,7 @@ import sys
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 UA = {"User-Agent": "Mozilla/5.0 (buy-or-wait-skill)"}
 
@@ -80,6 +81,17 @@ def search(query, limit=8):
     ]
 
 
+def exchange_tz(meta):
+    """Timezone of the exchange (for comparing candle and price dates)."""
+    name = meta.get("exchangeTimezoneName")
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            pass
+    return timezone.utc
+
+
 def fetch_history(symbol, rng="2y", as_of=None):
     s = urllib.parse.quote(symbol)
     if as_of:
@@ -100,12 +112,16 @@ def fetch_history(symbol, rng="2y", as_of=None):
     q = res["indicators"]["quote"][0]
     adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
     closes = adj or q["close"]
-    rows = [
-        (t, c, h, l)
-        for t, c, h, l in zip(ts, closes, q["high"], q["low"])
-        if c is not None and h is not None and l is not None
-    ]
-    return meta, rows
+    rows = []
+    dropped_null_rows = 0
+    for t, c, h, l in zip(ts, closes, q["high"], q["low"]):
+        if c is None:
+            dropped_null_rows += 1
+            continue
+        if h is None or l is None:
+            continue
+        rows.append((t, c, h, l))
+    return meta, rows, dropped_null_rows
 
 
 def sma(xs, n):
@@ -144,15 +160,35 @@ def r1(x, nd=1):
 
 
 def analyze(symbol, as_of=None):
-    meta, rows = fetch_history(symbol, as_of=as_of)
+    meta, rows, dropped_null_rows = fetch_history(symbol, as_of=as_of)
     if len(rows) < 60:
         raise SystemExit(json.dumps({"error": f"Not enough price history for {symbol} ({len(rows)} days)"}))
 
+    tz = exchange_tz(meta)
     closes = [r[1] for r in rows]
     highs = [r[2] for r in rows]
     lows = [r[3] for r in rows]
     price = closes[-1] if as_of else (meta.get("regularMarketPrice") or closes[-1])
-    closes[-1] = price  # use the most recent price
+    market_time = None if as_of else meta.get("regularMarketTime")
+
+    last_candle_date = datetime.fromtimestamp(rows[-1][0], tz=tz).date()
+    price_date = datetime.fromtimestamp(market_time, tz=tz).date() if market_time else None
+    appended_live_candle = False
+    if as_of:
+        pass  # price is already the last close of the history
+    elif price_date is not None and price_date > last_candle_date:
+        # Yahoo has not published a candle for the live price's day yet
+        # (e.g. before Xetra open). Append it as a new candle instead of
+        # overwriting the last close of a previous day.
+        day_high = meta.get("regularMarketDayHigh") or price
+        day_low = meta.get("regularMarketDayLow") or price
+        rows.append((market_time, price, day_high, day_low))
+        closes.append(price)
+        highs.append(day_high)
+        lows.append(day_low)
+        appended_live_candle = True
+    else:
+        closes[-1] = price  # use the most recent price
 
     is_crypto = meta.get("instrumentType") == "CRYPTOCURRENCY"
     days_per_year = 365 if is_crypto else 252
@@ -282,7 +318,6 @@ def analyze(symbol, as_of=None):
         verdict = "WAIT"
 
     last_date = datetime.fromtimestamp(rows[-1][0], tz=timezone.utc).date().isoformat()
-    market_time = None if as_of else meta.get("regularMarketTime")
 
     return {
         "symbol": meta.get("symbol", symbol),
@@ -328,6 +363,12 @@ def analyze(symbol, as_of=None):
             "regime_factor": r1(vol_regime, 2),
         },
         "next_earnings": earnings,
+        "data_quality": {
+            "last_candle_date": last_candle_date.isoformat(),
+            "price_date": price_date.isoformat() if price_date else None,
+            "appended_live_candle": appended_live_candle,
+            "dropped_null_rows": dropped_null_rows,
+        },
         "pre_assessment": {
             "score": score,
             "verdict": verdict,

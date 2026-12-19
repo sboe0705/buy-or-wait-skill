@@ -49,6 +49,9 @@ python3 <skill-dir>/scripts/analyze.py <SYMBOL>
 The script fetches ~2 years of daily prices and returns JSON with performance, moving averages
 (SMA20/50/200), RSI(14), distance to highs/lows, volatility and a rule-based
 **pre-assessment** (`pre_assessment.verdict`, `score`, list of `signals` with points).
+`data_quality` (`last_candle_date`, `price_date`, `appended_live_candle`, `dropped_null_rows`)
+shows whether the live price had to be appended as a new candle because the last published
+daily candle was still from a previous day.
 On errors (e.g. HTTP 404) the symbol is usually wrong → use the search.
 
 For several securities in one question: run it for each one and assess each separately.
