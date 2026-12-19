@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: isin-msci-world-xetra
+expected_outcome: |
+  A clear recommendation (BUY, DON'T BUY or WAIT) for the iShares Core MSCI World UCITS ETF,
+  resolved from ISIN IE00B4L5Y983 to its Xetra listing EUNL.DE, justified with current price
+  data (trend, RSI, distance to averages), plus concrete conditions that would change the picture.

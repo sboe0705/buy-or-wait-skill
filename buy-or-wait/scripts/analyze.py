@@ -8,14 +8,17 @@ Usage:
     python3 analyze.py AAPL
     python3 analyze.py BTC-EUR
     python3 analyze.py --search "iShares MSCI World"
+    python3 analyze.py --resolve IE00B4L5Y983
 
 Python standard library only.
 """
 
 import argparse
+import http.client
 import http.cookiejar
 import json
 import math
+import re
 import statistics
 import sys
 import urllib.parse
@@ -24,6 +27,64 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 UA = {"User-Agent": "Mozilla/5.0 (buy-or-wait-skill)"}
+
+ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+
+# Major European exchanges by preference. Xetra (.DE) is listed first and is
+# the preferred listing for European ISINs; the rest are the home exchanges of
+# the European countries (London, Paris, Amsterdam, Milan, the Nordics, Iberia,
+# Benelux, Vienna, Athens, Dublin, Prague, Warsaw, Budapest). Unknown suffixes
+# still rank above Frankfurt for European ISINs (see _exchange_rank).
+# .SW is deliberately NOT listed here: Swiss ISINs prefer SIX via
+# HOME_EXCHANGE_SUFFIXES["CH"], so each suffix lives in exactly one place.
+EURO_MAJOR_SUFFIXES = [
+    ".DE", ".L", ".PA", ".AS", ".MI", ".ST", ".CO", ".HE", ".OL", ".MC",
+    ".LS", ".BR", ".VI", ".AT", ".IR", ".PR", ".WA", ".BP",
+]
+# Home exchange suffixes for European ISINs: ranked right after Xetra (.DE),
+# ahead of the other major exchanges. IE and LU are fund domiciles and are
+# handled separately (see IE_LU_COMPANY_HOME_SUFFIXES).
+EUROPEAN_HOME_SUFFIXES = {
+    "AT": [".VI"], "BE": [".BR"], "CZ": [".PR"], "DK": [".CO"], "EE": [".TL"],
+    "ES": [".MC"], "FI": [".HE"], "FR": [".PA"], "GB": [".L"], "GR": [".AT"],
+    "HU": [".BP"], "IT": [".MI"], "NL": [".AS"], "NO": [".OL"], "PL": [".WA"],
+    "PT": [".LS"], "RO": [".RO"], "SE": [".ST"], "LT": [".VS"],
+}
+# Home exchange for companies from the fund domicile IE. Funds (ETF etc.)
+# from IE keep the fixed major-exchange order; only EQUITY hits get the home
+# exchange. LU companies deliberately keep the fixed order too: no verified
+# home exchange (Amsterdam is ArcelorMittal-specific, Luxembourg is thin).
+IE_COMPANY_HOME_SUFFIXES = {"IE": [".IR"]}
+# Frankfurt is a low-volume venue with gappy daily candles; the German regional
+# exchanges rank below it. Both rank below the major venues.
+FRANKFURT_SUFFIX = ".F"
+GERMAN_REGIONAL_SUFFIXES = [".MU", ".SG", ".BE", ".DU", ".HM"]
+# Home exchange suffixes for ISINs from non-US, non-European countries
+# (keyed by the ISIN's country prefix). The home listing ranks first there.
+HOME_EXCHANGE_SUFFIXES = {
+    "AU": [".AX"], "BR": [".SA"], "CA": [".TO", ".V"], "CH": [".SW"],
+    "CN": [".SS", ".SZ"], "HK": [".HK"], "IN": [".BO", ".NS"],
+    "JP": [".T"], "KR": [".KS", ".KQ"], "TW": [".TW"],
+}
+# ISIN country prefixes treated as European: the Xetra listing (.DE) is preferred,
+# then the major European exchanges (including each country's home exchange).
+# GB and the Crown Dependencies JE, GG, IM count as European (main venue London,
+# EUR listing preferred for consistency with the other European ISINs).
+# CH (Switzerland) deliberately does NOT count as European: Swiss ISINs prefer
+# their home exchange SIX (.SW, in CHF) via HOME_EXCHANGE_SUFFIXES.
+EUROPEAN_ISIN_PREFIXES = {
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GB",
+    "GG", "GR", "HR", "HU", "IE", "IM", "IS", "IT", "JE", "LT", "LU", "LV",
+    "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
+}
+RANK_OTC = 99  # OTC listings always rank last
+
+
+def _is_otc_exchange(exchange):
+    """True for OTC venues: the display name contains 'OTC' (e.g. 'OTC',
+    'OTC Markets') or the raw Yahoo exchange code is PNK (OTC Markets) / OTC."""
+    code = (exchange or "").upper()
+    return "OTC" in code or code == "PNK"
 
 
 def fetch_json(url):
@@ -64,7 +125,115 @@ def fetch_earnings(symbol):
         return None
 
 
-def search(query, limit=8):
+def _exchange_rank(symbol, isin=None, exchange="", quote_type=""):
+    """Rank a symbol as listing of the security with the given ISIN (lower = preferred).
+
+    US ISINs: the US listing (symbol without any suffix) first.
+    European ISINs: Xetra (.DE) first, then the home exchange of the ISIN's
+    country, then the other major European exchanges; unknown suffixes rank
+    above Frankfurt as a safety net for exchanges not in EURO_MAJOR_SUFFIXES.
+    Other ISINs: the home exchange of the ISIN's country first, then the US listing.
+    Frankfurt (.F) and the German regional exchanges always rank below the major
+    venues; OTC listings rank last.
+
+    IE and LU are fund domiciles: funds (quote_type ETF etc.) keep the fixed
+    major-exchange order. Only IE companies (EQUITY) get a home exchange;
+    LU companies keep the fixed order as well.
+    """
+    country = isin[:2] if isin else ""
+    if _is_otc_exchange(exchange):
+        return RANK_OTC
+    bare = "." not in symbol  # a real US listing has no dot at all
+
+    # Category: group base ranks and the home-exchange suffixes of the country.
+    # EURO_MAJOR_SUFFIXES has 18 entries, so major ranks stay below the
+    # Frankfurt/regional/other ranks.
+    if country == "US":
+        rank_bare, euro_base, frank, regional, other = 0, 10, 30, 31, 32
+        home, home_base = [], 0
+    elif country in EUROPEAN_ISIN_PREFIXES:
+        rank_bare, euro_base, frank, regional, other = 30, 10, 32, 33, 31
+        home = EUROPEAN_HOME_SUFFIXES.get(country, [])
+        home_base = 1  # home exchange right after Xetra (.DE = 0)
+        if country in IE_COMPANY_HOME_SUFFIXES and quote_type == "EQUITY":
+            home = IE_COMPANY_HOME_SUFFIXES[country]
+    elif country in HOME_EXCHANGE_SUFFIXES:
+        rank_bare, euro_base, frank, regional, other = 10, 20, 40, 41, 42
+        home = HOME_EXCHANGE_SUFFIXES[country]
+        home_base = 0  # home exchange first in this category
+    else:
+        rank_bare, euro_base, frank, regional, other = 0, 10, 30, 31, 32
+        home, home_base = [], 0
+
+    if bare:
+        return rank_bare
+    for i, suffix in enumerate(home):
+        if symbol.endswith(suffix):
+            return home_base + i
+    if symbol.endswith(".DE"):
+        return 0 if country in EUROPEAN_ISIN_PREFIXES else euro_base
+    for i, suffix in enumerate(EURO_MAJOR_SUFFIXES[1:], start=1):
+        if symbol.endswith(suffix):
+            return euro_base + i
+    if symbol.endswith(FRANKFURT_SUFFIX):
+        return frank
+    if any(symbol.endswith(s) for s in GERMAN_REGIONAL_SUFFIXES):
+        return regional
+    return other
+
+
+def _is_preferred_listing(symbol, isin, exchange="", strict=False):
+    """True if the symbol is a preferred listing for the ISIN's category:
+    the US listing (no suffix) for US ISINs, Xetra (.DE) for European ISINs,
+    the home exchange for other ISINs (or the US listing if no home exchange
+    is known). OTC listings never count.
+    strict=True (retry trigger) accepts only that top listing; strict=False
+    (retry hits) additionally accepts every major European exchange for
+    European ISINs."""
+    country = isin[:2]
+    if _is_otc_exchange(exchange):
+        return False
+    if country == "US":
+        return "." not in symbol
+    if country in EUROPEAN_ISIN_PREFIXES:
+        if strict:
+            return symbol.endswith(".DE")
+        return any(symbol.endswith(s) for s in EURO_MAJOR_SUFFIXES)
+    home = HOME_EXCHANGE_SUFFIXES.get(country)
+    if home:
+        return any(symbol.endswith(s) for s in home)
+    return "." not in symbol
+
+
+def _isin_check_digit_ok(isin):
+    """Validate the ISIN check digit (ISO 6166: letters to digits, Luhn mod 10)."""
+    digits = "".join(str(ord(c) - ord("A") + 10) if c.isalpha() else c for c in isin)
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        n = int(d)
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _normalize_isin(query):
+    """Return the normalized ISIN (stripped, uppercased, check digit valid)
+    if the query is an ISIN, else None."""
+    isin = (query or "").strip().upper()
+    if not ISIN_RE.match(isin) or not _isin_check_digit_ok(isin):
+        return None
+    return isin
+
+
+def _normalize_name(name):
+    """Normalize a name for comparison: lowercase, collapsed whitespace."""
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
+
+
+def _raw_search(query, limit=8):
     q = urllib.parse.quote(query)
     url = (f"https://query1.finance.yahoo.com/v1/finance/search?q={q}"
            f"&quotesCount={limit}&newsCount=0")
@@ -79,6 +248,83 @@ def search(query, limit=8):
         for x in data.get("quotes", [])
         if x.get("symbol")
     ]
+
+
+def _search(query, limit=8):
+    """Like search(), but also returns matched_by_name: True when the preferred
+    listing was added by the name retry instead of found directly by ISIN."""
+    results = _raw_search(query, limit=limit)
+    isin = _normalize_isin(query)
+    if isin is None:
+        return results, False
+
+    def rank(r):
+        return _exchange_rank(r["symbol"], isin, r.get("exchange") or "", r.get("type") or "")
+
+    results.sort(key=rank)
+    if results and not any(
+        _is_preferred_listing(r["symbol"], isin, r.get("exchange") or "", strict=True)
+        for r in results
+    ):
+        # No top listing found. Retry with the name of the first hit.
+        first_name = _normalize_name(results[0]["name"])
+        if first_name:
+            try:
+                retry = _raw_search(results[0]["name"], limit=limit)
+            except (OSError, ValueError, http.client.HTTPException):
+                # Network error, timeout or broken response: keep the first results.
+                retry = []
+            for r in retry:
+                # Only add preferred listings of the same security: the names must
+                # match exactly (normalized); empty or differing names are skipped.
+                rn = _normalize_name(r["name"])
+                if not rn or rn != first_name:
+                    continue
+                if not _is_preferred_listing(r["symbol"], isin, r.get("exchange") or ""):
+                    continue
+                if not any(x["symbol"] == r["symbol"] for x in results):
+                    r["_via_name"] = True  # provenance: found via the name retry
+                    results.append(r)
+            results.sort(key=rank)
+    # matched_by_name reflects the winning listing only: true when candidates[0]
+    # came from the retry, false when it came straight from the ISIN search.
+    matched_by_name = bool(results and results[0].get("_via_name"))
+    for r in results:
+        r.pop("_via_name", None)
+    return results, matched_by_name
+
+
+def search(query, limit=8):
+    """Search for a symbol. If the query is an ISIN, sort by exchange priority
+    and, if no preferred listing exists, retry with the first hit's name to find
+    a better listing of the same security (exact name match required).
+    US ISINs prefer the US listing (no suffix), European ISINs Xetra (.DE) or a
+    major European exchange, other ISINs their home exchange."""
+    results, _ = _search(query, limit=limit)
+    return results
+
+
+def resolve_isin(isin):
+    """Resolve an ISIN to its preferred listing. Returns a dict with the chosen
+    symbol and all candidates, or an error dict if nothing found.
+    matched_by_name is true when the listing was found via a name search
+    instead of directly by ISIN (e.g. share classes can then be ambiguous).
+    US ISINs: US listing preferred. European ISINs: Xetra (.DE) or a major
+    European exchange preferred. Other ISINs: home exchange preferred."""
+    normalized = _normalize_isin(isin)
+    if normalized is None:
+        return {"error": f"Invalid ISIN (format or check digit): {isin}"}
+    candidates, matched_by_name = _search(normalized)
+    if not candidates:
+        return {"error": f"No results for ISIN {normalized}"}
+    best = candidates[0]
+    return {
+        "isin": normalized,
+        "symbol": best["symbol"],
+        "exchange": best["exchange"],
+        "matched_by_name": matched_by_name,
+        "candidates": candidates,
+    }
 
 
 def exchange_tz(meta):
@@ -400,15 +646,20 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("symbol", nargs="?", help="Yahoo Finance symbol, e.g. AAPL, SAP.DE, EUNL.DE, BTC-EUR")
     p.add_argument("--search", help="Search for a symbol by name")
+    p.add_argument("--resolve", help="Resolve an ISIN to its preferred listing "
+                                    "(US listing for US ISINs, Xetra .DE for European ISINs, "
+                                    "home exchange otherwise)")
     p.add_argument("--as-of", help="Historical analysis as of date YYYY-MM-DD (for testing the logic)")
     a = p.parse_args()
     try:
-        if a.search:
+        if a.resolve:
+            out = resolve_isin(a.resolve)
+        elif a.search:
             out = search(a.search)
         elif a.symbol:
             out = analyze(a.symbol, a.as_of)
         else:
-            p.error("Specify a symbol or --search")
+            p.error("Specify a symbol, --search or --resolve")
     except urllib.error.HTTPError as e:
         out = {"error": f"HTTP {e.code} from Yahoo Finance", "detail": str(e)}
     except urllib.error.URLError as e:
