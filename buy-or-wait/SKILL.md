@@ -51,7 +51,10 @@ The script fetches ~2 years of daily prices and returns JSON with performance, m
 **pre-assessment** (`pre_assessment.verdict`, `score`, list of `signals` with points).
 `data_quality` (`last_candle_date`, `price_date`, `appended_live_candle`, `dropped_null_rows`)
 shows whether the live price had to be appended as a new candle because the last published
-daily candle was still from a previous day.
+daily candle was still from a previous day. If `appended_live_candle` is `true`, the daily
+value for the current day is still provisional (based on the live price, not a closing price).
+`dropped_null_rows` counts rows with a missing close across the whole fetched history
+(typically market holidays), not just the most recent row.
 On errors (e.g. HTTP 404) the symbol is usually wrong → use the search.
 
 For several securities in one question: run it for each one and assess each separately.

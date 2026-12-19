@@ -12,6 +12,8 @@ buy-or-wait/
   NOTICE                author, license, repo link; shipped
   scripts/analyze.py    fetch price data, indicators + pre-assessment as JSON
   evals/<case>/         test cases (case.yaml, prompt.md, graders/*.md), NOT shipped
+tests/
+  test_analyze.py       unit tests for analyze.py (pytest)
 LICENSE                 Apache-2.0; build.sh/install.sh put it into the skill folder
 install.sh              local installation to ~/.claude/skills
 build.sh                validation + dist/buy-or-wait.zip
@@ -23,6 +25,7 @@ release.sh              suggest next version, check, push tag vX.Y.Z
 
 - **Language:** everything in the repo is in English: skill content, script output, comments, shell messages, evals and docs. The skill itself answers in the user's language.
 - **No dependencies:** `analyze.py` uses only the Python standard library. Do not add packages.
+  (`pytest` is a dev dependency for the unit tests in `tests/`, installed separately in CI.)
 - **JSON keys** in the script output (`pre_assessment`, `verdict`, `signals`, `next_earnings`, …) are referenced by `SKILL.md` and the smoke test in `build.yml`. If you change them, update both.
 - **SKILL.md rules** (checked by `build.sh`): `name: buy-or-wait`, `description` present, at most 1024 characters, no angle brackets; file under 500 lines. Also `license: Apache-2.0` and `metadata.author`.
 - **No links in `metadata`.** Otherwise they end up in the context and might be mentioned to users.
@@ -37,6 +40,7 @@ Before every commit:
 ```bash
 shellcheck install.sh build.sh release.sh
 ./build.sh
+python3 -m pytest tests -q
 ```
 
 Optional (needs network access to Yahoo Finance):

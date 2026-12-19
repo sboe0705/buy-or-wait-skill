@@ -20,7 +20,7 @@ import statistics
 import sys
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 UA = {"User-Agent": "Mozilla/5.0 (buy-or-wait-skill)"}
@@ -82,13 +82,20 @@ def search(query, limit=8):
 
 
 def exchange_tz(meta):
-    """Timezone of the exchange (for comparing candle and price dates)."""
+    """Timezone of the exchange (for comparing candle and price dates).
+
+    Falls back to the UTC offset Yahoo provides in meta["gmtoffset"]
+    (seconds east of UTC), then to UTC if that is missing too.
+    """
     name = meta.get("exchangeTimezoneName")
     if name:
         try:
             return ZoneInfo(name)
         except Exception:
             pass
+    gmtoffset = meta.get("gmtoffset")
+    if gmtoffset is not None:
+        return timezone(timedelta(seconds=gmtoffset))
     return timezone.utc
 
 
@@ -116,10 +123,10 @@ def fetch_history(symbol, rng="2y", as_of=None):
     dropped_null_rows = 0
     for t, c, h, l in zip(ts, closes, q["high"], q["low"]):
         if c is None:
-            dropped_null_rows += 1
+            dropped_null_rows += 1  # e.g. market holidays; counted across full history
             continue
         if h is None or l is None:
-            continue
+            continue  # silently dropped: incomplete row (no high/low)
         rows.append((t, c, h, l))
     return meta, rows, dropped_null_rows
 
@@ -187,8 +194,14 @@ def analyze(symbol, as_of=None):
         highs.append(day_high)
         lows.append(day_low)
         appended_live_candle = True
+    elif price_date is not None and price_date == last_candle_date:
+        closes[-1] = price  # use the most recent price for the same day
     else:
-        closes[-1] = price  # use the most recent price
+        # No market time or stale meta (price_date < last_candle_date):
+        # the candle stays unchanged, so fall back to the last close
+        # and drop the market time to keep price and price_time_utc consistent.
+        price = closes[-1]
+        market_time = None
 
     is_crypto = meta.get("instrumentType") == "CRYPTOCURRENCY"
     days_per_year = 365 if is_crypto else 252
