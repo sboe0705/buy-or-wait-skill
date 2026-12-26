@@ -153,12 +153,35 @@ def test_as_of_is_unchanged(monkeypatch):
     assert dq["last_candle_date"] == "2026-12-16"
     assert dq["price_date"] is None
     assert dq["appended_live_candle"] is False
-    assert dq["dropped_null_rows"] == 1
+    assert dq["dropped_null_rows"] == 0  # the null row is after the as-of day
 
     # Live price is ignored in --as-of mode
     assert out["price"] == 124.04
     assert out["last_30_closes"][-1] == 124.04
     assert out["performance_pct"]["1_day"] == round((124.04 / 100.0 - 1) * 100, 1)
+
+
+def test_as_of_excludes_candles_after_the_cutoff(monkeypatch):
+    # Yahoo treats period2 (00:00 UTC of the next day) as inclusive, so candles of
+    # the next local day slip in: crypto/Tokyo at 00:00 UTC, Sydney at 23:00 UTC.
+    cases = [
+        ("BTC-EUR", "CRYPTOCURRENCY", "UTC", datetime(2026, 12, 17, 0, 0, tzinfo=timezone.utc)),
+        ("7203.T", "EQUITY", "Asia/Tokyo", datetime(2026, 12, 17, 0, 0, tzinfo=timezone.utc)),
+        ("BHP.AX", "EQUITY", "Australia/Sydney", datetime(2026, 12, 16, 23, 0, tzinfo=timezone.utc)),
+    ]
+    for symbol, kind, tz_name, next_day in cases:
+        candles = history(next_day, 200.0, anchor=next_day)
+        candles[-2] = (candles[-2][0], 110.0)
+        payload = make_payload(symbol, kind, tz_name, candles, live_price=200.0,
+                               market_time=next_day)
+        out = run(monkeypatch, payload, symbol, as_of="2026-12-16")
+        assert out["data_quality"]["last_candle_date"] == "2026-12-16", symbol
+        assert out["price"] == 110.0, symbol
+
+        # Without --as-of the latest candle is still used
+        out = run(monkeypatch, payload, symbol)
+        assert out["data_quality"]["last_candle_date"] == "2026-12-17", symbol
+        assert out["price"] == 200.0, symbol
 
 
 # ---------- Filling missing daily closes from hourly data ----------

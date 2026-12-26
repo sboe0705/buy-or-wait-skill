@@ -406,6 +406,7 @@ def fetch_history(symbol, rng="2y", as_of=None):
     q = res["indicators"]["quote"][0]
     adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
     closes = adj or q["close"]
+    cutoff = datetime.fromisoformat(as_of).date() if as_of else None
     tz = exchange_tz(meta)
 
     def day_of(t):
@@ -415,6 +416,8 @@ def fetch_history(symbol, rng="2y", as_of=None):
     null_rows = []  # (timestamp, adjustment factor of the preceding candle)
     factor = 1.0
     for t, c, raw, h, l in zip(ts, closes, q["close"], q["high"], q["low"]):
+        if cutoff and day_of(t) > cutoff:
+            continue  # period2 is inclusive: drop candles after the as-of day
         if c is None:
             null_rows.append((t, factor))
             continue
@@ -427,7 +430,7 @@ def fetch_history(symbol, rng="2y", as_of=None):
     # Gap candidates: recent weekdays without any usable daily candle.
     candidates = {}
     if null_rows:
-        end = day_of(ts[-1])
+        end = min(day_of(ts[-1]), cutoff) if cutoff else day_of(ts[-1])
         known = {day_of(r[0]) for r in rows}
         if not as_of:
             # Not gaps: the day of the live price (analyze() adds it as the live
