@@ -59,12 +59,18 @@ python3 <skill-dir>/scripts/analyze.py <SYMBOL>
 The script fetches ~2 years of daily prices and returns JSON with performance, moving averages
 (SMA20/50/200), RSI(14), distance to highs/lows, volatility and a rule-based
 **pre-assessment** (`pre_assessment.verdict`, `score`, list of `signals` with points).
-`data_quality` (`last_candle_date`, `price_date`, `appended_live_candle`, `dropped_null_rows`)
-shows whether the live price had to be appended as a new candle because the last published
-daily candle was still from a previous day. If `appended_live_candle` is `true`, the daily
-value for the current day is still provisional (based on the live price, not a closing price).
-`dropped_null_rows` counts rows with a missing close across the whole fetched history
+`data_quality` (`last_candle_date`, `price_date`, `appended_live_candle`, `dropped_null_rows`,
+`filled_from_intraday`, `missing_recent_dates`) describes the state of the price history.
+If `appended_live_candle` is `true`, the live price had to be appended as a new candle because
+the last published daily candle was still from a previous day; the daily value for the current
+day is then still provisional (based on the live price, not a closing price).
+`dropped_null_rows` counts discarded rows with a missing close across the whole fetched history
 (typically market holidays), not just the most recent row.
+`filled_from_intraday` lists recent days whose missing daily close was filled from hourly data.
+If it is not empty, mention briefly that closing prices for these days were taken from hourly data.
+`missing_recent_dates` lists weekdays of the last 30 days that Yahoo returned without a close and
+that could not be filled (a real gap or a market holiday). If it is not empty, mention that the
+indicators are based on an incomplete price history.
 On errors (e.g. HTTP 404) the symbol is usually wrong → use the search.
 
 For several securities in one question: run it for each one and assess each separately.

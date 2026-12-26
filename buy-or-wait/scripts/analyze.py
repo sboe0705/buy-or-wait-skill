@@ -345,7 +345,48 @@ def exchange_tz(meta):
     return timezone.utc
 
 
+GAP_WINDOW_DAYS = 30  # only gaps this close to the end of the history are filled
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def fetch_intraday_days(symbol, tz, as_of=None):
+    """Aggregate hourly candles to {date: (close, high, low)}, dates in the exchange timezone.
+
+    Best effort: returns {} if the request fails or the response is unusable.
+    """
+    if as_of:
+        day = int(datetime.fromisoformat(as_of).replace(tzinfo=timezone.utc).timestamp())
+        span = f"period1={day - 35 * 86400}&period2={day + 86400}"
+    else:
+        span = "range=1mo"
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}"
+           f"?{span}&interval=60m")
+    try:
+        res = fetch_json(url)["chart"]["result"][0]
+        q = res["indicators"]["quote"][0]
+        days = {}
+        for t, c, h, l in zip(res.get("timestamp") or [], q["close"], q["high"], q["low"]):
+            if c is None:
+                continue
+            h = c if h is None else h
+            l = c if l is None else l
+            d = datetime.fromtimestamp(t, tz=tz).date()
+            _, day_high, day_low = days.get(d, (c, h, l))
+            days[d] = (c, max(day_high, h), min(day_low, l))
+        return days
+    except Exception:
+        return {}
+
+
 def fetch_history(symbol, rng="2y", as_of=None):
+    """Fetch daily candles; fill recent weekdays with close=None from hourly data.
+
+    Returns (meta, rows, gaps): rows are (timestamp, close, high, low), gaps holds
+    dropped_null_rows, filled_from_intraday and missing_recent_dates.
+    """
     s = urllib.parse.quote(symbol)
     if as_of:
         end = int(datetime.fromisoformat(as_of).replace(tzinfo=timezone.utc).timestamp()) + 86400
@@ -365,16 +406,56 @@ def fetch_history(symbol, rng="2y", as_of=None):
     q = res["indicators"]["quote"][0]
     adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
     closes = adj or q["close"]
+    tz = exchange_tz(meta)
+
+    def day_of(t):
+        return datetime.fromtimestamp(t, tz=tz).date()
+
     rows = []
-    dropped_null_rows = 0
-    for t, c, h, l in zip(ts, closes, q["high"], q["low"]):
+    null_rows = []  # (timestamp, adjustment factor of the preceding candle)
+    factor = 1.0
+    for t, c, raw, h, l in zip(ts, closes, q["close"], q["high"], q["low"]):
         if c is None:
-            dropped_null_rows += 1  # e.g. market holidays; counted across full history
+            null_rows.append((t, factor))
             continue
+        if raw:
+            factor = c / raw
         if h is None or l is None:
             continue  # silently dropped: incomplete row (no high/low)
         rows.append((t, c, h, l))
-    return meta, rows, dropped_null_rows
+
+    # Gap candidates: recent weekdays without any usable daily candle.
+    candidates = {}
+    if null_rows:
+        end = day_of(ts[-1])
+        known = {day_of(r[0]) for r in rows}
+        if not as_of:
+            # Not gaps: the day of the live price (analyze() adds it as the live
+            # candle) and today (no trade yet, e.g. before the market opens).
+            known.add(_now().astimezone(tz).date())
+            if meta.get("regularMarketTime"):
+                known.add(day_of(meta["regularMarketTime"]))
+        for t, f in null_rows:
+            d = day_of(t)
+            if d.weekday() < 5 and (end - d).days <= GAP_WINDOW_DAYS and d not in known:
+                candidates[d] = (t, f)
+
+    filled = []
+    if candidates:
+        intraday = fetch_intraday_days(symbol, tz, as_of=as_of)
+        for d, (t, f) in candidates.items():
+            if d in intraday:
+                c, h, l = intraday[d]
+                # Hourly closes are unadjusted, daily closes dividend-adjusted.
+                rows.append((t, c * f, h, l))
+                filled.append(d)
+        rows.sort(key=lambda r: r[0])
+
+    return meta, rows, {
+        "dropped_null_rows": len(null_rows) - len(filled),  # e.g. holidays; full history
+        "filled_from_intraday": [d.isoformat() for d in sorted(filled)],
+        "missing_recent_dates": [d.isoformat() for d in sorted(set(candidates) - set(filled))],
+    }
 
 
 def sma(xs, n):
@@ -413,7 +494,7 @@ def r1(x, nd=1):
 
 
 def analyze(symbol, as_of=None):
-    meta, rows, dropped_null_rows = fetch_history(symbol, as_of=as_of)
+    meta, rows, gaps = fetch_history(symbol, as_of=as_of)
     if len(rows) < 60:
         raise SystemExit(json.dumps({"error": f"Not enough price history for {symbol} ({len(rows)} days)"}))
 
@@ -626,7 +707,7 @@ def analyze(symbol, as_of=None):
             "last_candle_date": last_candle_date.isoformat(),
             "price_date": price_date.isoformat() if price_date else None,
             "appended_live_candle": appended_live_candle,
-            "dropped_null_rows": dropped_null_rows,
+            **gaps,
         },
         "pre_assessment": {
             "score": score,

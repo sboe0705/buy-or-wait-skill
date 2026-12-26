@@ -161,6 +161,130 @@ def test_as_of_is_unchanged(monkeypatch):
     assert out["performance_pct"]["1_day"] == round((124.04 / 100.0 - 1) * 100, 1)
 
 
+# ---------- Filling missing daily closes from hourly data ----------
+
+DEC_22 = datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc)
+HOURLY = [  # (datetime, close); high/low are close * 1.01 / 0.99 (see make_payload)
+    (datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc), 131.0),
+    (datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc), 130.08),
+    (datetime(2026, 12, 18, 16, 0, tzinfo=timezone.utc), None),
+    (datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc), 129.0),
+    (datetime(2026, 12, 21, 16, 0, tzinfo=timezone.utc), 130.615),
+]
+
+
+def gap_candles(null_days=(18, 21)):
+    """Weekday candles up to 2026-12-22 with close=None on the given December days."""
+    days = [DEC_22 - timedelta(days=d) for d in range(364, -1, -1)]
+    candles = [(d, 100.0) for d in days if d.weekday() < 5]
+    candles[-1] = (DEC_22, 130.275)
+    nulls = {datetime(2026, 12, n).date() for n in null_days}
+    return [(d, None if d.date() in nulls else c) for d, c in candles]
+
+
+def run_gaps(monkeypatch, candles, hourly=HOURLY, as_of="2026-12-22", now=None,
+             market_time=None, edit=None):
+    """Run analyze() with separate daily/hourly responses; returns (output, requested URLs)."""
+    daily = make_payload("EUNL.DE", "ETF", "Europe/Berlin", candles, 130.275,
+                         market_time or DEC_22 + timedelta(hours=8))
+    if edit:
+        edit(daily["chart"]["result"][0])
+    urls = []
+
+    def fake_fetch(url):
+        urls.append(url)
+        if "interval=60m" not in url:
+            return daily
+        if isinstance(hourly, Exception):
+            raise hourly
+        return make_payload("EUNL.DE", "ETF", "Europe/Berlin", hourly, 130.275, DEC_22)
+
+    monkeypatch.setattr(analyze, "fetch_json", fake_fetch)
+    monkeypatch.setattr(analyze, "fetch_earnings", lambda s: None)
+    monkeypatch.setattr(analyze, "_now", lambda: now or DEC_22 + timedelta(hours=8))
+    return analyze.analyze("EUNL.DE", as_of=as_of), urls
+
+
+def test_null_closes_are_filled_from_hourly_data(monkeypatch):
+    for as_of in ("2026-12-22", None):
+        out, urls = run_gaps(monkeypatch, gap_candles(), as_of=as_of)
+        dq = out["data_quality"]
+        assert dq["filled_from_intraday"] == ["2026-12-18", "2026-12-21"]
+        assert dq["missing_recent_dates"] == []
+        assert dq["dropped_null_rows"] == 0
+        assert out["last_30_closes"][-4:] == [100.0, 130.08, 130.62, 130.28]
+        assert out["performance_pct"]["1_day"] == -0.3
+        assert out["range"]["high_52w"] == round(131.0 * 1.01, 2)  # hourly maximum
+        assert len(urls) == 2
+
+        if as_of:
+            start = ts(datetime(2026, 11, 17, tzinfo=timezone.utc))
+            end = ts(datetime(2026, 12, 23, tzinfo=timezone.utc))
+            assert f"period1={start}&period2={end}" in urls[1]
+        else:
+            assert "range=1mo" in urls[1]
+
+
+def test_failed_hourly_request_keeps_gaps_visible(monkeypatch):
+    out, urls = run_gaps(monkeypatch, gap_candles(), hourly=urllib.error.URLError("boom"))
+    dq = out["data_quality"]
+    assert dq["filled_from_intraday"] == []
+    assert dq["missing_recent_dates"] == ["2026-12-18", "2026-12-21"]
+    assert dq["dropped_null_rows"] == 2
+    assert out["last_30_closes"][-2:] == [100.0, 130.28]
+    assert len(urls) == 2
+
+
+def test_day_without_hourly_data_stays_missing(monkeypatch):
+    out, _ = run_gaps(monkeypatch, gap_candles(), hourly=HOURLY[:3])
+    dq = out["data_quality"]
+    assert dq["filled_from_intraday"] == ["2026-12-18"]
+    assert dq["missing_recent_dates"] == ["2026-12-21"]
+    assert dq["dropped_null_rows"] == 1
+
+
+def test_no_extra_request_without_recent_weekday_gaps(monkeypatch):
+    # No null rows at all
+    out, urls = run_gaps(monkeypatch, gap_candles(null_days=()))
+    assert len(urls) == 1
+    assert out["data_quality"]["filled_from_intraday"] == []
+    assert out["data_quality"]["missing_recent_dates"] == []
+
+    # Null rows only on a weekend and outside the 30-day window
+    candles = gap_candles(null_days=())
+    candles[10] = (candles[10][0], None)
+    candles.insert(-2, (datetime(2026, 12, 19, 8, 0, tzinfo=timezone.utc), None))
+    out, urls = run_gaps(monkeypatch, candles)
+    assert len(urls) == 1
+    assert out["data_quality"]["missing_recent_dates"] == []
+    assert out["data_quality"]["dropped_null_rows"] == 2
+
+
+def test_live_day_and_unopened_day_are_not_gaps(monkeypatch):
+    candles = gap_candles(null_days=(22,))
+    # Live price from today: added as live candle, not as a gap
+    out, urls = run_gaps(monkeypatch, candles, as_of=None)
+    assert len(urls) == 1
+    assert out["data_quality"]["appended_live_candle"] is True
+    assert out["data_quality"]["missing_recent_dates"] == []
+
+    # Before the market opens: latest trade is from the previous day
+    out, urls = run_gaps(monkeypatch, candles, as_of=None, now=DEC_22 - timedelta(hours=2),
+                         market_time=datetime(2026, 12, 21, 16, 30, tzinfo=timezone.utc))
+    assert len(urls) == 1
+    assert out["data_quality"]["missing_recent_dates"] == []
+
+
+def test_filled_close_is_dividend_adjusted(monkeypatch):
+    def add_adjclose(res):
+        closes = res["indicators"]["quote"][0]["close"]
+        adj = [None if c is None else c * 0.98 for c in closes[:-1]] + [closes[-1]]
+        res["indicators"]["adjclose"] = [{"adjclose": adj}]
+
+    out, _ = run_gaps(monkeypatch, gap_candles(), edit=add_adjclose)
+    assert out["last_30_closes"][-2] == round(130.615 * 0.98, 2)
+
+
 # ---------- ISIN resolution tests ----------
 
 def make_search_payload(quotes):
