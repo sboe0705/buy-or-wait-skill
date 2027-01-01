@@ -52,6 +52,7 @@ jobs:
           ./install.sh --target "$target"
           test -f "$target/buy-or-wait/SKILL.md"
           test -x "$target/buy-or-wait/scripts/analyze.py"
+          test -f "$target/buy-or-wait/references/scheduled-task.md"
           test ! -e "$target/buy-or-wait/evals"
           test -f "$target/buy-or-wait/LICENSE"
           test -f "$target/buy-or-wait/NOTICE"
@@ -85,6 +86,7 @@ jobs:
           unzip -l dist/buy-or-wait.zip
           unzip -Z1 dist/buy-or-wait.zip > "$RUNNER_TEMP/files"
           grep -qx 'buy-or-wait/SKILL.md' "$RUNNER_TEMP/files"
+          grep -qx 'buy-or-wait/references/scheduled-task.md' "$RUNNER_TEMP/files"
           grep -qx 'buy-or-wait/LICENSE' "$RUNNER_TEMP/files"
           grep -qx 'buy-or-wait/NOTICE' "$RUNNER_TEMP/files"
           if grep -q '/evals/' "$RUNNER_TEMP/files"; then echo 'evals/ in zip' >&2; exit 1; fi

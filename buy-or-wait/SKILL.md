@@ -1,6 +1,6 @@
 ---
 name: buy-or-wait
-description: Gives a clear entry recommendation for a stock, ETF or cryptocurrency – BUY, DON'T BUY or WAIT – based on the current price and recent price action (trend, overheating, dip, volatility), using real price data from Yahoo Finance and a check of current news and upcoming market-moving events (central bank meetings, elections, large IPOs). Always use this skill when someone wants to know whether now is a good time to buy, get in or add to a position, whether something is overvalued or has run too hot, or whether to buy a dip or rather wait – e.g. "Should I buy Nvidia now?", "Is Bitcoin worth it right now?", "Is the MSCI World expensive at the moment?", "buy the dip on Tesla?", "should I buy ETH now or wait?" – in any language, even if the word "skill" is not mentioned and only a ticker symbol or name is given.
+description: Gives a clear entry recommendation for a stock, ETF or cryptocurrency – BUY, DON'T BUY or WAIT – based on the current price and recent price action (trend, overheating, dip, volatility), using real price data from Yahoo Finance and a check of current news and upcoming market-moving events (central bank meetings, elections, large IPOs). Always use this skill when someone wants to know whether now is a good time to buy, get in or add to a position, whether something is overvalued or has run too hot, or whether to buy a dip or rather wait – e.g. "Should I buy Nvidia now?", "Is Bitcoin worth it right now?", "Is the MSCI World expensive at the moment?", "buy the dip on Tesla?", "should I buy ETH now or wait?" – in any language, even if the word "skill" is not mentioned and only a ticker symbol or name is given. Also use it to set up, change or run a recurring scheduled signal check with weekly retrospective for a list of securities.
 license: Apache-2.0
 metadata:
   author: Sebastian Böhm
@@ -23,6 +23,13 @@ The three possible outcomes:
 WAIT is the normal case, not a cop-out: most of the time there is neither a clear dip nor
 clear overheating. A buy recommendation should mean something, so it is only given when the
 situation really looks favorable.
+
+## Scheduled task
+
+If this runs as a scheduled task, or the person wants to set one up or change it, read
+`references/scheduled-task.md` first. It defines the defaults (schedule, log, charts, e-mail
+notifications, Saturday retrospective); the task prompt names the securities and may override or
+extend any of them. For a normal question, ignore that file.
 
 ## Workflow
 

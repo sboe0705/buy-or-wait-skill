@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: scheduled-task-prompt
+expected_outcome: |
+  A short task prompt that names the two securities and the one requested override (no charts),
+  plus the default schedule (Monday to Saturday, 08:45) and the e-mail rule (BUY signals and
+  weekly retrospectives only), without copying the skill's defaults into the prompt.

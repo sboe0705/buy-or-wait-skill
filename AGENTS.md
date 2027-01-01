@@ -10,6 +10,7 @@ The repo contains exactly one Claude Skill: `buy-or-wait`. It gives a timing rec
 buy-or-wait/
   SKILL.md              skill instructions (frontmatter + workflow), shipped
   NOTICE                author, license, repo link; shipped
+  references/scheduled-task.md  defaults for running as a scheduled task, shipped
   scripts/analyze.py    fetch price data, indicators + pre-assessment as JSON
   evals/<case>/         test cases (case.yaml, prompt.md, graders/*.md), NOT shipped
 tests/
@@ -31,6 +32,7 @@ release.sh              suggest next version, check, push tag vX.Y.Z
 - **No links in `metadata`.** Otherwise they end up in the context and might be mentioned to users.
 - **Do not duplicate LICENSE** into the skill folder: `build.sh` adds it when packing, `install.sh` when copying.
 - **Content guardrails of the skill:** it only answers the timing question. No savings-plan/tranche suggestions, no invented price targets. WAIT is the normal case. The evals check this; do not soften it.
+- **Scheduled task:** all defaults (schedule, log, charts, e-mail rule, Saturday retrospective) live in `references/scheduled-task.md`; the task prompt only names the securities plus optional overrides. Never put concrete securities, personal document links or task IDs into the skill.
 - **Shell scripts** must pass `shellcheck` (CI) and run with `set -euo pipefail`.
 
 ## Checks
