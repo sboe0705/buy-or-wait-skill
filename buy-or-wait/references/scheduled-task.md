@@ -189,13 +189,21 @@ Goal: find weaknesses in this skill and in the task prompt, and propose concrete
 
 ### 2. Rate each daily signal
 
-- Compare the price on the signal day (= the price logged in the daily entry) with the prices
-  afterwards until the end of the week, in %.
-- BUY was good if the entry was not clearly more expensive than the lowest later price of the
-  week. DON'T BUY/WAIT was good if the price fell afterwards or there were cheaper entries later.
-  Mark false signals and missed opportunities.
-- **Neutral:** if the deviation (final price or lowest later price) is within ±1 daily volatility
-  (`annualized_60d_pct` / √252, crypto / √365).
+- **Which entries count:** do not rate stock and ETF entries for days without trading on the home
+  exchange (normally noted as "no trading since <date>"; the rule also applies if the note is
+  missing), and leave them out of the hit rate. If there were several runs on one day, rate only
+  the first and mention differing signals of the later runs.
+- **Reference price:** the price logged in the daily entry. Exception: if the home exchange of a
+  stock or ETF was not yet open at the time of the run, the logged price could no longer be
+  traded; use the opening price of the signal day instead (open of the first hourly candle, Yahoo
+  chart API, `interval=60m`). For crypto it is always the logged price.
+- Compare the reference price with the prices afterwards until the end of the week, in %: the
+  final price and the lowest later price. The band is ±1 daily volatility around the reference
+  price (`annualized_60d_pct` / √252, crypto / √365).
+- **Neutral:** only if the final price **and** the lowest later price are both within the band.
+- **Otherwise:** DON'T BUY/WAIT was good if the lowest later price is below the band, else bad.
+  BUY was good if the entry was not clearly more expensive than the lowest later price of the
+  week, else bad. Mark false signals and missed opportunities.
 - For crypto use daily closes (00:00 UTC). If the daily close of a trading day is missing for a
   stock or ETF (`close` = null), use the last hourly close of that day (Yahoo chart API,
   `interval=60m`) and mark that in the table.
@@ -232,8 +240,9 @@ the skill or the task during the run.
 Append under "Weekly retrospectives" an entry `### Week <no.> (<Monday>–<Saturday>)` with:
 
 - a short conclusion (2–3 sentences)
-- a table of the daily signals: signal (with emoji), price on the signal day, change until the end
-  of the week, rating (✅ / ❌ / ➖)
+- a table of the daily signals: signal (with emoji), logged price, reference price (see step 2; the
+  same as the logged price unless the opening price is used), change of the final price and of the
+  lowest later price from the reference price, rating (✅ / ❌ / ➖, or "not rated")
 - directly below it, the charts (see below)
 - the proposed improvements (skill / task prompt) and the Claude Code prompts as code blocks
 
@@ -250,9 +259,9 @@ and mention that in one sentence in the entry and in the closing note.
 ### 5. Output and notification
 
 - Give the results with `SendUserMessage` (status `normal`) and as the closing note: hit rate of
-  the week (✅/❌/➖ counted), the 2–3 most important findings, the proposed improvements as bullet
-  points, the Claude Code prompts in full as code blocks, and the link to the log (the charts are
-  there).
+  the week (✅/❌/➖ counted, without entries that are not rated), the 2–3 most important findings,
+  the proposed improvements as bullet points, the Claude Code prompts in full as code blocks, and
+  the link to the log (the charts are there).
 - Then always call `PushNotification` with a short summary starting with "📊 Weekly
   retrospective": hit rate, the most important finding, number of proposed improvements and the
   link to the log. Send it also if there are no proposals or logging failed (then say so).
