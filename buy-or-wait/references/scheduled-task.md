@@ -186,6 +186,10 @@ Goal: find weaknesses in this skill and in the task prompt, and propose concrete
   prompt of this run.
 - The actual prices of the week up to the last close (crypto: up to today), from the same data
   source and tickers as the signals.
+- For the four-week review: the entries under "Daily signals" from the week four weeks before the
+  current one (its Monday minus 28 days, through Friday; e.g. on Saturday 2027-01-16 the week
+  2026-12-14 to 2026-12-18), and the daily closes from then up to the last close (crypto: up to
+  today).
 
 ### 2. Rate each daily signal
 
@@ -213,6 +217,24 @@ Goal: find weaknesses in this skill and in the task prompt, and propose concrete
 - Do not draw strong conclusions from a single week. Say what may just be noise, and base
   proposals on patterns across several weeks where possible.
 
+**Four-week review:** the weekly rating covers at most five days, but the skill assesses an entry
+for a few weeks to months. So additionally rate the signals of the week four weeks ago, separately
+from the weekly rating and not counted in its hit rate. One row per security:
+
+- **Signals:** all signals of that week. The first signal day is the first day with an entry that
+  counts under the rules above; its signal is the one that is rated. Mention differing signals of
+  later days.
+- **Key figures:** the reference price of the first signal day (same rule as above), and in % from
+  it: the change until the last close (crypto: today's price), and the lowest and the highest
+  daily close since then, including the close of the signal day itself.
+- **Neutral band:** ±1 monthly volatility around the reference price (`volatility.monthly_pct` from
+  `analyze.py <symbol> --as-of <first signal day>`).
+- **Rating:** as in the weekly rating, with this band, the last close (crypto: today's price) as
+  the final price and the lowest daily close since then as the lowest later price.
+- **Missing entries:** if that week has no entries at all, or the log cannot be read, skip the
+  review and say so in one sentence. If only some days are missing, use the ones that exist. If a
+  single security has no entry that counts, leave out its row and name it.
+
 ### 3. Derive improvements
 
 Separate them by where they belong:
@@ -232,6 +254,10 @@ files or passages, the desired change, acceptance criteria and how to test it.
 - Prompt changes update the existing scheduled task (give its name and, if known, its id) and
   state the full new prompt text or the exact passages to change.
 
+Base proposals on thresholds and signal rules only on the four-week review (this one and those in
+earlier retrospectives), never on the weekly rating. If it was skipped and there are no earlier
+ones, make no such proposals.
+
 Without a solid basis, say so clearly and write no prompts. Only propose changes; do not change
 the skill or the task during the run.
 
@@ -244,6 +270,10 @@ Append under "Weekly retrospectives" an entry `### Week <no.> (<Monday>–<Satur
   same as the logged price unless the opening price is used), change of the final price and of the
   lowest later price from the reference price, rating (✅ / ❌ / ➖, or "not rated")
 - directly below it, the charts (see below)
+- a short table "Four-week review" (title in the task's language), without charts of its own: per
+  security the signals of that week, first signal day with reference price, change until today,
+  lowest and highest daily close since then in %, neutral band, rating; or the one sentence saying
+  why it was skipped
 - the proposed improvements (skill / task prompt) and the Claude Code prompts as code blocks
 
 If fewer than five days were logged, evaluate the ones that exist and name the gap.

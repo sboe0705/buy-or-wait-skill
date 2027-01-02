@@ -49,7 +49,7 @@ Run the buy-or-wait skill as a scheduled task for:
 
 Or just ask Claude: "Set up a scheduled buy-or-wait check for EUNL.DE and BTC-EUR."
 
-Defaults: Monday to Saturday at 08:45 in your time zone. Weekdays bring a signal check with 14-day charts, Saturdays a retrospective of the week's signals. Everything is logged in a Claude Docs document ("Buy-or-Wait Log"). E-mails are only sent for a BUY signal and after each retrospective.
+Defaults: Monday to Saturday at 08:45 in your time zone. Weekdays bring a signal check with 14-day charts, Saturdays a retrospective of the week's signals plus a review of the signals from four weeks earlier. Everything is logged in a Claude Docs document ("Buy-or-Wait Log"). E-mails are only sent for a BUY signal and after each retrospective.
 
 Add a line to the prompt to override or extend a default, e.g. "No charts" or "Also notify on DON'T BUY". The time and the e-mail channel are settings of the task itself. All defaults: [`scheduled-task.md`](buy-or-wait/references/scheduled-task.md).
 
