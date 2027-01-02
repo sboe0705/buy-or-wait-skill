@@ -103,11 +103,23 @@ News check, in addition to step 3 of `SKILL.md`:
 
 - Always include month and year in the search query and only use results from the last 14 days
   (this age limit does not apply to verifying rate decisions).
-- Log rate decisions that have already happened with their result (e.g. "+25 bp"). To verify
-  them, search specifically for the meeting in the user's language (e.g. "Fed rate decision
-  <month year>"). A result counts as verified if two sources dated in the current or previous
-  month agree; otherwise mark it "not verified". If sources contradict each other, name both with
-  their dates.
+- Verify each rate decision that has already happened only once. Before searching for it, check the
+  log's daily entries since that meeting, latest first:
+  - **Already verified** (an entry has the result with two agreeing sources, or the short
+    reference below): do not search for this decision again. Up to 14 days after the meeting, log
+    only a short reference without sources, e.g. "Fed +25 bp (2026-12-09, verified)"; after that,
+    leave it out.
+  - **New** (not in the log yet): verify it as described below and log it with its result (e.g.
+    "+25 bp") and the sources with their dates.
+  - **Not verified** or contradictory in the log: verify it again as for a new one. Once that
+    succeeds, log the result with the sources; later runs then use the short reference.
+  - If the log cannot be read, treat every decision as new.
+- To verify a decision, search specifically for the meeting in the user's language (e.g. "Fed rate
+  decision <month year>"). A result counts as verified if two sources dated in the current or
+  previous month agree; otherwise mark it "not verified". If sources contradict each other, name
+  both with their dates.
+- The search for upcoming events in the next 14 days (step 3 of `SKILL.md`) is not affected: run it
+  every time.
 
 **Exchange closed today (holiday):** if the home exchange of a stock or ETF is closed and
 `price_date` equals the price date in its last log entry, do no new news research for it. Log only
